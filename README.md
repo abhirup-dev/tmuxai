@@ -489,6 +489,9 @@ models:
 - `azure` - Azure Chat Completions API
 - `gemini` - Google Gemini API (direct access via go-genai SDK)
 
+**Note on Reasoning Traces:**
+When using OpenRouter with models that support reasoning, you may see thinking traces displayed in the chat pane before the AI's response. These traces show the model's thought process and can include domain information and summaries. Reasoning tokens are included in your output token usage, and some models may return encrypted traces that are not human-readable.
+
 **Interactive Commands:**
 ```bash
 # List available models and see current selection

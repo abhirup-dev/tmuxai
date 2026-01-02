@@ -26,16 +26,37 @@ type AiClient struct {
 	geminiMu     sync.Mutex
 }
 
+// ReasoningConfig controls reasoning generation in requests
+type ReasoningConfig struct {
+	MaxTokens int `json:"max_tokens,omitempty"`
+}
+
+// ReasoningDetail contains structured reasoning information
+type ReasoningDetail struct {
+	Domain           string `json:"domain,omitempty"`
+	HighLevelSummary string `json:"high_level_summary,omitempty"`
+}
+
+// AIModelResponse combines content and optional reasoning
+type AIModelResponse struct {
+	Content          string
+	Reasoning        string
+	ReasoningDetails *ReasoningDetail
+}
+
 // Message represents a chat message
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role             string           `json:"role"`
+	Content          string           `json:"content"`
+	Reasoning        string           `json:"reasoning,omitempty"`
+	ReasoningDetails *ReasoningDetail `json:"reasoning_details,omitempty"`
 }
 
 // ChatCompletionRequest represents a request to the chat completion API
 type ChatCompletionRequest struct {
-	Model    string    `json:"model,omitempty"`
-	Messages []Message `json:"messages"`
+	Model     string           `json:"model,omitempty"`
+	Messages  []Message        `json:"messages"`
+	Reasoning *ReasoningConfig `json:"reasoning,omitempty"`
 }
 
 // ChatCompletionChoice represents a choice in the chat completion response
@@ -161,7 +182,7 @@ func (c *AiClient) determineAPIType(model string) string {
 }
 
 // GetResponseFromChatMessages gets a response from the AI based on chat messages
-func (c *AiClient) GetResponseFromChatMessages(ctx context.Context, chatMessages []ChatMessage, model string) (string, error) {
+func (c *AiClient) GetResponseFromChatMessages(ctx context.Context, chatMessages []ChatMessage, model string) (AIModelResponse, error) {
 	// Convert chat messages to AI client format
 	aiMessages := []Message{}
 
@@ -189,7 +210,7 @@ func (c *AiClient) GetResponseFromChatMessages(ctx context.Context, chatMessages
 	logger.Debug("Using API type: %s for model: %s", apiType, model)
 
 	// Route to appropriate API
-	var response string
+	var response AIModelResponse
 	var err error
 
 	switch apiType {
@@ -202,21 +223,22 @@ func (c *AiClient) GetResponseFromChatMessages(ctx context.Context, chatMessages
 	case "gemini":
 		response, err = c.GeminiGenerateContent(ctx, aiMessages, model)
 	default:
-		return "", fmt.Errorf("unknown API type: %s", apiType)
+		return AIModelResponse{}, fmt.Errorf("unknown API type: %s", apiType)
 	}
 
 	if err != nil {
-		return "", err
+		return AIModelResponse{}, err
 	}
 
 	return response, nil
 }
 
 // ChatCompletion sends a chat completion request to the OpenRouter API
-func (c *AiClient) ChatCompletion(ctx context.Context, messages []Message, model string) (string, error) {
+func (c *AiClient) ChatCompletion(ctx context.Context, messages []Message, model string) (AIModelResponse, error) {
 	reqBody := ChatCompletionRequest{
-		Model:    model,
-		Messages: messages,
+		Model:     model,
+		Messages:  messages,
+		Reasoning: &ReasoningConfig{},
 	}
 
 	// Get model configuration
@@ -257,6 +279,7 @@ func (c *AiClient) ChatCompletion(ctx context.Context, messages []Message, model
 	// determine endpoint and headers based on configuration
 	var url string
 	var apiKeyHeader string
+	var includeReasoning bool
 
 	if provider == "azure" {
 		// Use Azure OpenAI endpoint
@@ -269,6 +292,7 @@ func (c *AiClient) ChatCompletion(ctx context.Context, messages []Message, model
 
 		// Azure endpoint doesn't expect model in body
 		reqBody.Model = ""
+		includeReasoning = false
 	} else {
 		// default OpenRouter/OpenAI compatible endpoint
 		if baseURL == "" {
@@ -278,18 +302,24 @@ func (c *AiClient) ChatCompletion(ctx context.Context, messages []Message, model
 		url = base + "/chat/completions"
 		apiKeyHeader = "Authorization"
 		apiKey = "Bearer " + apiKey
+		includeReasoning = (provider == "openrouter")
+	}
+
+	// Only include reasoning config for OpenRouter
+	if !includeReasoning {
+		reqBody.Reasoning = nil
 	}
 
 	reqJSON, err := json.Marshal(reqBody)
 	if err != nil {
 		logger.Error("Failed to marshal request: %v", err)
-		return "", fmt.Errorf("failed to marshal request: %w", err)
+		return AIModelResponse{}, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(reqJSON))
 	if err != nil {
 		logger.Error("Failed to create request: %v", err)
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return AIModelResponse{}, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	// Set headers
@@ -306,10 +336,10 @@ func (c *AiClient) ChatCompletion(ctx context.Context, messages []Message, model
 	resp, err := c.client.Do(req)
 	if err != nil {
 		if ctx.Err() == context.Canceled {
-			return "", fmt.Errorf("request canceled: %w", ctx.Err())
+			return AIModelResponse{}, fmt.Errorf("request canceled: %w", ctx.Err())
 		}
 		logger.Error("Failed to send request: %v", err)
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return AIModelResponse{}, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -317,7 +347,7 @@ func (c *AiClient) ChatCompletion(ctx context.Context, messages []Message, model
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		logger.Error("Failed to read response: %v", err)
-		return "", fmt.Errorf("failed to read response: %w", err)
+		return AIModelResponse{}, fmt.Errorf("failed to read response: %w", err)
 	}
 
 	// Log the raw response for debugging
@@ -326,36 +356,42 @@ func (c *AiClient) ChatCompletion(ctx context.Context, messages []Message, model
 	// Check for errors
 	if resp.StatusCode != http.StatusOK {
 		logger.Error("API returned error: %s", body)
-		return "", fmt.Errorf("API returned error: %s", body)
+		return AIModelResponse{}, fmt.Errorf("API returned error: %s", body)
 	}
 
 	// Parse the response
 	var completionResp ChatCompletionResponse
 	if err := json.Unmarshal(body, &completionResp); err != nil {
 		logger.Error("Failed to unmarshal response: %v, body: %s", err, body)
-		return "", fmt.Errorf("failed to unmarshal response: %w", err)
+		return AIModelResponse{}, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
 
 	// Return the response content
 	if len(completionResp.Choices) > 0 {
 		responseContent := completionResp.Choices[0].Message.Content
+		responseReasoning := completionResp.Choices[0].Message.Reasoning
+		responseReasoningDetails := completionResp.Choices[0].Message.ReasoningDetails
 		logger.Debug("Received AI response (%d characters): %s", len(responseContent), responseContent)
-		return responseContent, nil
+		return AIModelResponse{
+			Content:          responseContent,
+			Reasoning:        responseReasoning,
+			ReasoningDetails: responseReasoningDetails,
+		}, nil
 	}
 
 	// Enhanced error for no completion choices
 	logger.Error("No completion choices returned. Raw response: %s", string(body))
-	return "", fmt.Errorf("no completion choices returned (model: %s, status: %d)", model, resp.StatusCode)
+	return AIModelResponse{}, fmt.Errorf("no completion choices returned (model: %s, status: %d)", model, resp.StatusCode)
 }
 
 // Response sends a request to the OpenAI Responses API
-func (c *AiClient) Response(ctx context.Context, messages []Message, model string) (string, error) {
+func (c *AiClient) Response(ctx context.Context, messages []Message, model string) (AIModelResponse, error) {
 	// Convert messages to Responses API format
 	var input ResponseInput
 	var instructions string
 
 	if len(messages) == 0 {
-		return "", fmt.Errorf("no messages provided")
+		return AIModelResponse{}, fmt.Errorf("no messages provided")
 	}
 
 	// Check if first message is a system message
@@ -365,7 +401,7 @@ func (c *AiClient) Response(ctx context.Context, messages []Message, model strin
 			input = messages[1:]
 		} else {
 			// Only system message provided, no user input
-			return "", fmt.Errorf("only system message provided, no user message to process")
+			return AIModelResponse{}, fmt.Errorf("only system message provided, no user message to process")
 		}
 	} else {
 		input = messages
@@ -408,13 +444,13 @@ func (c *AiClient) Response(ctx context.Context, messages []Message, model strin
 	reqJSON, err := json.Marshal(reqBody)
 	if err != nil {
 		logger.Error("Failed to marshal Responses API request: %v", err)
-		return "", fmt.Errorf("failed to marshal request: %w", err)
+		return AIModelResponse{}, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(reqJSON))
 	if err != nil {
 		logger.Error("Failed to create Responses API request: %v", err)
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return AIModelResponse{}, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	// Set headers
@@ -431,10 +467,10 @@ func (c *AiClient) Response(ctx context.Context, messages []Message, model strin
 	resp, err := c.client.Do(req)
 	if err != nil {
 		if ctx.Err() == context.Canceled {
-			return "", fmt.Errorf("request canceled: %w", ctx.Err())
+			return AIModelResponse{}, fmt.Errorf("request canceled: %w", ctx.Err())
 		}
 		logger.Error("Failed to send Responses API request: %v", err)
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return AIModelResponse{}, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -442,7 +478,7 @@ func (c *AiClient) Response(ctx context.Context, messages []Message, model strin
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		logger.Error("Failed to read Responses API response: %v", err)
-		return "", fmt.Errorf("failed to read response: %w", err)
+		return AIModelResponse{}, fmt.Errorf("failed to read response: %w", err)
 	}
 
 	// Log the raw response for debugging
@@ -451,26 +487,28 @@ func (c *AiClient) Response(ctx context.Context, messages []Message, model strin
 	// Check for errors
 	if resp.StatusCode != http.StatusOK {
 		logger.Error("Responses API returned error: %s", body)
-		return "", fmt.Errorf("API returned error: %s", body)
+		return AIModelResponse{}, fmt.Errorf("API returned error: %s", body)
 	}
 
 	// Parse the response
 	var response Response
 	if err := json.Unmarshal(body, &response); err != nil {
 		logger.Error("Failed to unmarshal Responses API response: %v, body: %s", err, body)
-		return "", fmt.Errorf("failed to unmarshal response: %w", err)
+		return AIModelResponse{}, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
 
 	// Check for API errors in response body
 	if response.Error != nil {
 		logger.Error("Responses API returned error: %s", response.Error.Message)
-		return "", fmt.Errorf("API error: %s", response.Error.Message)
+		return AIModelResponse{}, fmt.Errorf("API error: %s", response.Error.Message)
 	}
 
-	// Return the response content
+	// Return the response content (OpenAI Responses API doesn't support reasoning yet)
 	if response.OutputText != "" {
 		logger.Debug("Received Responses API response (%d characters): %s", len(response.OutputText), response.OutputText)
-		return response.OutputText, nil
+		return AIModelResponse{
+			Content: response.OutputText,
+		}, nil
 	}
 
 	// If no output_text, extract from message items
@@ -479,7 +517,9 @@ func (c *AiClient) Response(ctx context.Context, messages []Message, model strin
 			for _, content := range item.Content {
 				if (content.Type == "output_text" || content.Type == "text") && content.Text != "" {
 					logger.Debug("Received Responses API response from output items (%d characters): %s", len(content.Text), content.Text)
-					return content.Text, nil
+					return AIModelResponse{
+						Content: content.Text,
+					}, nil
 				}
 			}
 		}
@@ -487,7 +527,7 @@ func (c *AiClient) Response(ctx context.Context, messages []Message, model strin
 
 	// Enhanced error for no response content
 	logger.Error("No response content returned. Raw response: %s", string(body))
-	return "", fmt.Errorf("no response content returned (model: %s, status: %d)", model, resp.StatusCode)
+	return AIModelResponse{}, fmt.Errorf("no response content returned (model: %s, status: %d)", model, resp.StatusCode)
 }
 
 // getOrCreateGeminiClient creates or returns the cached Gemini client
@@ -512,9 +552,9 @@ func (c *AiClient) getOrCreateGeminiClient(ctx context.Context, apiKey string) (
 }
 
 // GeminiGenerateContent sends a request to the Gemini API using the go-genai SDK
-func (c *AiClient) GeminiGenerateContent(ctx context.Context, messages []Message, model string) (string, error) {
+func (c *AiClient) GeminiGenerateContent(ctx context.Context, messages []Message, model string) (AIModelResponse, error) {
 	if len(messages) == 0 {
-		return "", fmt.Errorf("no messages provided")
+		return AIModelResponse{}, fmt.Errorf("no messages provided")
 	}
 
 	// Get API key from model configuration
@@ -526,13 +566,13 @@ func (c *AiClient) GeminiGenerateContent(ctx context.Context, messages []Message
 	}
 
 	if apiKey == "" {
-		return "", fmt.Errorf("gemini API key not configured")
+		return AIModelResponse{}, fmt.Errorf("gemini API key not configured")
 	}
 
 	// Get or create Gemini client
 	client, err := c.getOrCreateGeminiClient(ctx, apiKey)
 	if err != nil {
-		return "", err
+		return AIModelResponse{}, err
 	}
 
 	// Convert messages to Gemini format
@@ -561,7 +601,7 @@ func (c *AiClient) GeminiGenerateContent(ctx context.Context, messages []Message
 	}
 
 	if len(contents) == 0 {
-		return "", fmt.Errorf("no user/assistant messages to send")
+		return AIModelResponse{}, fmt.Errorf("no user/assistant messages to send")
 	}
 
 	// Build generation config
@@ -576,10 +616,10 @@ func (c *AiClient) GeminiGenerateContent(ctx context.Context, messages []Message
 	result, err := client.Models.GenerateContent(ctx, model, contents, config)
 	if err != nil {
 		if ctx.Err() == context.Canceled {
-			return "", fmt.Errorf("request canceled: %w", ctx.Err())
+			return AIModelResponse{}, fmt.Errorf("request canceled: %w", ctx.Err())
 		}
 		logger.Error("Failed to generate content with Gemini: %v", err)
-		return "", fmt.Errorf("gemini API error: %w", err)
+		return AIModelResponse{}, fmt.Errorf("gemini API error: %w", err)
 	}
 
 	// Extract text from response
@@ -598,11 +638,13 @@ func (c *AiClient) GeminiGenerateContent(ctx context.Context, messages []Message
 
 	if responseText == "" {
 		logger.Error("No response text returned from Gemini")
-		return "", fmt.Errorf("no response content returned from Gemini (model: %s)", model)
+		return AIModelResponse{}, fmt.Errorf("no response content returned from Gemini (model: %s)", model)
 	}
 
 	logger.Debug("Received Gemini response (%d characters)", len(responseText))
-	return responseText, nil
+	return AIModelResponse{
+		Content: responseText,
+	}, nil
 }
 
 func debugChatMessages(chatMessages []ChatMessage, response string) {

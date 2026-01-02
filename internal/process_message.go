@@ -83,7 +83,7 @@ func (m *Manager) ProcessUserMessage(ctx context.Context, message string) bool {
 		return false
 	}
 
-	response, err := m.AiClient.GetResponseFromChatMessages(ctx, sending, m.GetModel())
+	aiResponse, err := m.AiClient.GetResponseFromChatMessages(ctx, sending, m.GetModel())
 	if err != nil {
 		s.Stop()
 		m.Status = ""
@@ -110,7 +110,7 @@ func (m *Manager) ProcessUserMessage(ctx context.Context, message string) bool {
 		return false
 	}
 
-	r, err := m.parseAIResponse(response)
+	r, err := m.parseAIResponse(aiResponse.Content)
 	if err != nil {
 		s.Stop()
 		m.Status = ""
@@ -121,22 +121,27 @@ func (m *Manager) ProcessUserMessage(ctx context.Context, message string) bool {
 
 		// Debug the failed parsing even when there's an error
 		if m.Config.Debug {
-			debugChatMessages(append(history, currentMessage), "PARSE ERROR: "+response)
+			debugChatMessages(append(history, currentMessage), "PARSE ERROR: "+aiResponse.Content)
 		}
 
 		return false
 	}
 
 	if m.Config.Debug {
-		debugChatMessages(append(history, currentMessage), response)
+		debugChatMessages(append(history, currentMessage), aiResponse.Content)
 	}
 
 	logger.Debug("AIResponse: %s", r.String())
 
 	s.Stop()
 
+	thinking := extractThinkingText(aiResponse)
+	if thinking != "" {
+		m.Println("Thinking:\n" + thinking)
+	}
+
 	responseMsg := ChatMessage{
-		Content:   response,
+		Content:   aiResponse.Content,
 		FromUser:  false,
 		Timestamp: time.Now(),
 	}
