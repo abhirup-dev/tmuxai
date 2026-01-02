@@ -2,6 +2,7 @@ package internal
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -42,8 +43,8 @@ func TestAzureOpenAIEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ChatCompletion error: %v", err)
 	}
-	if resp != "ok" {
-		t.Errorf("unexpected response: %s", resp)
+	if resp.Content != "ok" {
+		t.Errorf("unexpected response: %s", resp.Content)
 	}
 }
 
@@ -76,8 +77,8 @@ func TestOpenAIResponsesEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Response error: %v", err)
 	}
-	if resp != "ok from responses api" {
-		t.Errorf("unexpected response: %s", resp)
+	if resp.Content != "ok from responses api" {
+		t.Errorf("unexpected response: %s", resp.Content)
 	}
 }
 
@@ -113,8 +114,86 @@ func TestOpenAIResponsesEndpointWithSystemMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Response error: %v", err)
 	}
-	if resp != "ok with system instruction" {
-		t.Errorf("unexpected response: %s", resp)
+	if resp.Content != "ok with system instruction" {
+		t.Errorf("unexpected response: %s", resp.Content)
+	}
+}
+
+func TestOpenRouterReasoningFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Errorf("missing Authorization header")
+		}
+
+		var reqBody map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+			t.Errorf("failed to decode request: %v", err)
+		}
+
+		reasoning, ok := reqBody["reasoning"]
+		if !ok {
+			t.Errorf("missing reasoning field in request")
+		}
+		if reasoningMap, ok := reasoning.(map[string]interface{}); !ok || len(reasoningMap) != 0 {
+			t.Errorf("reasoning should be empty object, got: %v", reasoning)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"choices":[{
+				"message":{
+					"content":"Hello!",
+					"reasoning":"I thought about it and decided to be friendly",
+					"reasoning_details":{
+						"domain":"greeting",
+						"high_level_summary":"Friendly greeting response"
+					}
+				}
+			}]
+		}`))
+	}))
+	defer server.Close()
+
+	cfg := &config.Config{
+		OpenRouter: config.OpenRouterConfig{
+			APIKey:  "test-key",
+			BaseURL: server.URL,
+		},
+		OpenAI:      config.OpenAIConfig{},
+		AzureOpenAI: config.AzureOpenAIConfig{},
+	}
+
+	manager := &Manager{
+		Config: cfg,
+	}
+
+	client := NewAiClient(cfg)
+	client.SetConfigManager(manager)
+
+	msg := []Message{{Role: "user", Content: "hi"}}
+	resp, err := client.ChatCompletion(context.Background(), msg, "openrouter-model")
+	if err != nil {
+		t.Fatalf("ChatCompletion error: %v", err)
+	}
+
+	if resp.Content != "Hello!" {
+		t.Errorf("unexpected content: %s", resp.Content)
+	}
+	if resp.Reasoning != "I thought about it and decided to be friendly" {
+		t.Errorf("unexpected reasoning: %s", resp.Reasoning)
+	}
+	if resp.ReasoningDetails == nil {
+		t.Errorf("reasoning details should not be nil")
+	} else {
+		if resp.ReasoningDetails.Domain != "greeting" {
+			t.Errorf("unexpected domain: %s", resp.ReasoningDetails.Domain)
+		}
+		if resp.ReasoningDetails.HighLevelSummary != "Friendly greeting response" {
+			t.Errorf("unexpected high level summary: %s", resp.ReasoningDetails.HighLevelSummary)
+		}
 	}
 }
 
