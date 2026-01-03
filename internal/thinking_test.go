@@ -1,8 +1,6 @@
 package internal
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestExtractThinkingText(t *testing.T) {
 	tests := []struct {
@@ -19,38 +17,36 @@ func TestExtractThinkingText(t *testing.T) {
 			expected: "I thought about it",
 		},
 		{
-			name: "reasoning details with domain only",
+			name: "reasoning details with text type",
 			resp: AIModelResponse{
 				Content:   "Hello!",
 				Reasoning: "",
-				ReasoningDetails: &ReasoningDetail{
-					Domain: "greeting",
+				ReasoningDetails: []ReasoningDetail{
+					{Type: "reasoning.text", Text: "step 1"},
+					{Type: "reasoning.text", Text: "step 2"},
 				},
 			},
-			expected: "Domain: greeting",
+			expected: "step 1\nstep 2",
 		},
 		{
-			name: "reasoning details with summary only",
+			name: "reasoning details with summary type",
 			resp: AIModelResponse{
-				Content:   "Hello!",
-				Reasoning: "",
-				ReasoningDetails: &ReasoningDetail{
-					HighLevelSummary: "Friendly greeting",
+				Content: "Hello!",
+				ReasoningDetails: []ReasoningDetail{
+					{Type: "reasoning.summary", Summary: "This is a summary"},
 				},
 			},
-			expected: "Summary: Friendly greeting",
+			expected: "This is a summary",
 		},
 		{
-			name: "reasoning details with both fields",
+			name: "reasoning details with encrypted type",
 			resp: AIModelResponse{
-				Content:   "Hello!",
-				Reasoning: "",
-				ReasoningDetails: &ReasoningDetail{
-					Domain:           "greeting",
-					HighLevelSummary: "Friendly greeting",
+				Content: "Hello!",
+				ReasoningDetails: []ReasoningDetail{
+					{Type: "reasoning.encrypted", Data: "encrypted_data_here"},
 				},
 			},
-			expected: "Domain: greeting\nSummary: Friendly greeting",
+			expected: "encrypted_data_here",
 		},
 		{
 			name: "no reasoning or details",
@@ -62,11 +58,11 @@ func TestExtractThinkingText(t *testing.T) {
 			expected: "",
 		},
 		{
-			name: "empty reasoning details",
+			name: "empty reasoning details slice",
 			resp: AIModelResponse{
 				Content:          "Hello!",
 				Reasoning:        "",
-				ReasoningDetails: &ReasoningDetail{},
+				ReasoningDetails: []ReasoningDetail{},
 			},
 			expected: "",
 		},

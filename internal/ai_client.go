@@ -28,28 +28,36 @@ type AiClient struct {
 
 // ReasoningConfig controls reasoning generation in requests
 type ReasoningConfig struct {
-	MaxTokens int `json:"max_tokens,omitempty"`
+	Enabled   bool   `json:"enabled,omitempty"`
+	Effort    string `json:"effort,omitempty"`
+	MaxTokens int    `json:"max_tokens,omitempty"`
+	Exclude   bool   `json:"exclude,omitempty"`
 }
 
 // ReasoningDetail contains structured reasoning information
 type ReasoningDetail struct {
-	Domain           string `json:"domain,omitempty"`
-	HighLevelSummary string `json:"high_level_summary,omitempty"`
+	Type    string `json:"type"`
+	Text    string `json:"text,omitempty"`
+	Summary string `json:"summary,omitempty"`
+	Data    string `json:"data,omitempty"`
+	Index   int    `json:"index,omitempty"`
+	Format  string `json:"format,omitempty"`
+	ID      string `json:"id,omitempty"`
 }
 
 // AIModelResponse combines content and optional reasoning
 type AIModelResponse struct {
 	Content          string
 	Reasoning        string
-	ReasoningDetails *ReasoningDetail
+	ReasoningDetails []ReasoningDetail
 }
 
 // Message represents a chat message
 type Message struct {
-	Role             string           `json:"role"`
-	Content          string           `json:"content"`
-	Reasoning        string           `json:"reasoning,omitempty"`
-	ReasoningDetails *ReasoningDetail `json:"reasoning_details,omitempty"`
+	Role             string            `json:"role"`
+	Content          string            `json:"content"`
+	Reasoning        string            `json:"reasoning,omitempty"`
+	ReasoningDetails []ReasoningDetail `json:"reasoning_details,omitempty"`
 }
 
 // ChatCompletionRequest represents a request to the chat completion API

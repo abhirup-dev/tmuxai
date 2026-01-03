@@ -147,10 +147,10 @@ func TestOpenRouterReasoningFields(t *testing.T) {
 				"message":{
 					"content":"Hello!",
 					"reasoning":"I thought about it and decided to be friendly",
-					"reasoning_details":{
-						"domain":"greeting",
-						"high_level_summary":"Friendly greeting response"
-					}
+					"reasoning_details":[
+						{"type":"reasoning.text","text":"Step 1: Analyze the greeting"},
+						{"type":"reasoning.summary","summary":"Friendly greeting response"}
+					]
 				}
 			}]
 		}`))
@@ -185,14 +185,20 @@ func TestOpenRouterReasoningFields(t *testing.T) {
 	if resp.Reasoning != "I thought about it and decided to be friendly" {
 		t.Errorf("unexpected reasoning: %s", resp.Reasoning)
 	}
-	if resp.ReasoningDetails == nil {
-		t.Errorf("reasoning details should not be nil")
+	if len(resp.ReasoningDetails) != 2 {
+		t.Errorf("expected 2 reasoning details, got %d", len(resp.ReasoningDetails))
 	} else {
-		if resp.ReasoningDetails.Domain != "greeting" {
-			t.Errorf("unexpected domain: %s", resp.ReasoningDetails.Domain)
+		if resp.ReasoningDetails[0].Type != "reasoning.text" {
+			t.Errorf("unexpected type: %s", resp.ReasoningDetails[0].Type)
 		}
-		if resp.ReasoningDetails.HighLevelSummary != "Friendly greeting response" {
-			t.Errorf("unexpected high level summary: %s", resp.ReasoningDetails.HighLevelSummary)
+		if resp.ReasoningDetails[0].Text != "Step 1: Analyze the greeting" {
+			t.Errorf("unexpected text: %s", resp.ReasoningDetails[0].Text)
+		}
+		if resp.ReasoningDetails[1].Type != "reasoning.summary" {
+			t.Errorf("unexpected type: %s", resp.ReasoningDetails[1].Type)
+		}
+		if resp.ReasoningDetails[1].Summary != "Friendly greeting response" {
+			t.Errorf("unexpected summary: %s", resp.ReasoningDetails[1].Summary)
 		}
 	}
 }
